@@ -1,3 +1,22 @@
+ksnip-pyqt6-ocr (0.2.0-1) unstable; urgency=medium
+
+  * New: RapidOCR engine support, installed with "pip install --target" into
+    ${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-deps. No virtual
+    environment is created and the Debian system Python (PEP 668) is not
+    modified. The launcher puts that folder on PYTHONPATH and points the core
+    Script backend at it.
+  * New: the Model Manager can download the pinned RapidOCR models (PP-OCRv6
+    detectors/recognisers and the SLANet+ table model) with SHA-256 checks,
+    after an explicit user action.
+  * New: the Model Manager shows both engines (RapidOCR and PaddleOCR) and lets
+    the user choose which one the Script backend uses.
+  * Fix: the dependency pin now accepts ksnip-pyqt6 0.5.x; the previous <0.3
+    cap made a pip install of the plugin impossible.
+  * The plugin now exposes the "ocr" entry point (the old "paddle" name is
+    still accepted by the plugin class alias).
+
+ -- wachin <wachin.id@gmail.com>  Mon, 14 Dec 2026 12:00:00 -0500
+
 ksnip-pyqt6-ocr (0.1.8-1) unstable; urgency=medium
 
   * Add minimize and maximize buttons to the Model Manager window.

@@ -1,11 +1,11 @@
 # ksnip-pyqt6-ocr
 
-Optional OCR plugin and managed PaddleOCR environment for
+Optional OCR plugin with managed **RapidOCR** and **PaddleOCR** engines for
 [ksnip-pyqt6](https://github.com/wachin/ksnip).
 
 This repository is an **upstream/GitHub add-on**, not part of the core Debian
 package. It is intended to keep the core application self-contained while
-still offering a convenient way to install PaddleOCR for users who want it.
+still offering a convenient way to install OCR engines for users who want them.
 
 > **Project status:** active development. The plugin entry point, API,
 > managed-environment installer, standalone OCR runner, core-side discovery,
@@ -25,11 +25,14 @@ be reproducible, and would not be acceptable for Debian main.
 
 The plugin approach separates those concerns:
 
-- **Core `ksnip-pyqt6`**: no Paddle, no `pip`, no managed virtual environment.
-  It provides a generic external OCR **Script** backend.
-- **Plugin `ksnip-pyqt6-ocr`**: optional. It provides the Model Manager,
-  creates a private OCR environment, installs Paddle there, and configures the
-  core's Script backend to use a launcher from that environment.
+- **Core `ksnip-pyqt6`**: no `pip` calls, no managed virtual environment and no
+  runtime package downloads. It provides a generic external OCR **Script**
+  backend and plugin discovery.
+- **Plugin `ksnip-pyqt6-ocr`**: optional. It provides the Model Manager, installs
+  RapidOCR into a user folder with `pip install --target` (no virtual
+  environment, the Debian system Python is not modified), can create a private
+  PaddleOCR virtual environment, and configures the core's Script backend to
+  use a launcher from either engine.
 
 The architecture and the Debian policy rationale are documented in:
 
@@ -40,7 +43,26 @@ Read that document before changing the plugin/core boundary.
 ## What the plugin does
 
 - Expose the optional Model Manager UI in ksnip-pyqt6.
-- Create a private OCR environment under:
+- Install **RapidOCR** (the fast engine, recommended) with
+  `pip install --target` into:
+
+  ```text
+  ${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-deps/
+  ```
+
+  No virtual environment is created and the Debian system Python (PEP 668) is
+  not modified. The generated launcher puts that folder on `PYTHONPATH` and
+  points `KSNIP_OCR_MODELS` at the user's model folder.
+- Download the pinned RapidOCR models (PP-OCRv6 detectors and recognisers and
+  the SLANet+ table model) into:
+
+  ```text
+  ${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-models/
+  ```
+
+  Every file is verified with its SHA-256 and nothing is downloaded until the
+  user presses **Download OCR models**.
+- Optionally create a private PaddleOCR environment under:
 
   ```text
   ${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-venv/
@@ -90,14 +112,14 @@ GitHub repository:   ksnip-pyqt6-ocr
 Python distribution: ksnip-pyqt6-ocr
 Python import:       ksnip_py_ocr
 Entry-point group:   ksnip_py.ocr
-Plugin class:        ksnip_py_ocr.plugin:PaddleOcrPlugin
+Plugin class:        ksnip_py_ocr.plugin:OcrPlugin
 ```
 
 The core discovers the plugin through Python package metadata:
 
 ```toml
 [project.entry-points."ksnip_py.ocr"]
-paddle = "ksnip_py_ocr.plugin:PaddleOcrPlugin"
+ocr = "ksnip_py_ocr.plugin:OcrPlugin"
 ```
 
 If the plugin is not installed, the core starts normally and keeps the generic
@@ -116,6 +138,8 @@ ksnip-pyqt6-ocr/
     manager.py
     venv_manager.py
     runner.py
+    rapidocr_manager.py
+    rapidocr_runner.py
   tests/
 ```
 
@@ -123,18 +147,23 @@ Current responsibilities:
 
 - `plugin.py`: entry-point class and the stable plugin API.
 - `manager.py`: Model Manager dialog and user-facing installation flow.
-- `venv_manager.py`: create, verify, and remove the managed environment.
-- `runner.py`: small OCR entry point executed inside the managed environment.
+- `rapidocr_manager.py`: `pip install --target` folder, model downloader and
+  launcher for RapidOCR (no virtual environment).
+- `rapidocr_runner.py`: standalone RapidOCR runner executed by that launcher.
+- `venv_manager.py`: create, verify, and remove the managed PaddleOCR
+  environment.
+- `runner.py`: small PaddleOCR entry point executed inside the managed
+  environment.
 
 ## Plugin API
 
 The initial API version is `1`:
 
 ```python
-class PaddleOcrPlugin:
+class OcrPlugin:
     api_version = 1
-    plugin_id = "paddleocr"
-    plugin_name = "PaddleOCR"
+    plugin_id = "ocr"
+    plugin_name = "OCR"
 
     def is_available(self) -> bool:
         ...
@@ -143,6 +172,13 @@ class PaddleOcrPlugin:
         ...
 
     def configure_script(self, settings) -> bool:
+        # Prefers RapidOCR when it is ready, otherwise PaddleOCR.
+        ...
+
+    def configure_rapidocr(self, settings) -> bool:
+        ...
+
+    def configure_paddle(self, settings) -> bool:
         ...
 ```
 
@@ -161,6 +197,8 @@ The button uses the system file manager through Qt's `QDesktopServices`.
 
 | Location | Purpose | Safe to delete? |
 | --- | --- | --- |
+| `${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-deps` | RapidOCR, rapid-table and ONNX Runtime installed with `pip install --target`. The Debian system Python is not modified. | Use the Model Manager's **Remove RapidOCR** button. |
+| `${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-models` | Pinned RapidOCR models (PP-OCRv6 detectors/recognisers and the SLANet+ table model), downloaded with SHA-256 verification. | Models are data. Deleting them only causes a later download. |
 | `${XDG_DATA_HOME:-$HOME/.local/share}/ksnip-pyqt6/ocr-venv` | Private Python environment with pip, PaddlePaddle, PaddleOCR, PaddleX, and the OCR launcher. | Use the Model Manager's **Remove environment** button. |
 | `~/.paddlex/official_models` | Downloaded PaddleX model weights for text detection, recognition, and optional layout, table, and formula analysis. | Models are data. Deleting them only causes a later re-download. |
 | `~/.paddleocr` | Legacy cache used by older PaddleOCR releases and some old pipelines. Current PaddleOCR 3.x/PaddleX uses `~/.paddlex/official_models`, so this folder is optional and normally absent. | It may be absent; remove it only when PaddleOCR is not running. |
@@ -201,8 +239,10 @@ Host requirements:
 - PyQt6;
 - `python3-venv` and `python3-pip` on Linux;
 - network access during the explicit Paddle installation;
-- enough disk space for PaddlePaddle, PaddleOCR, PaddleX, and the models;
-- a compatible CPU/runtime for the Paddle wheels.
+- enough disk space for the RapidOCR packages and models, and for
+  PaddlePaddle, PaddleOCR, PaddleX and the Paddle models if you choose that
+  engine;
+- a compatible CPU/runtime for the wheels.
 
 The pinned Paddle versions live in `ksnip_py_ocr/venv_manager.py`
 (`PADDLE_PACKAGES`). Keep them compatible with the tested

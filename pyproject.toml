@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ksnip-pyqt6-ocr"
-version = "0.1.8"
-description = "Optional managed PaddleOCR plugin for ksnip-pyqt6"
+version = "0.2.0"
+description = "Optional managed OCR engines (RapidOCR, PaddleOCR) for ksnip-pyqt6"
 readme = "README.md"
 license = "GPL-3.0-only"
 requires-python = ">=3.11"
@@ -13,7 +13,7 @@ authors = [
   {name = "wachin", email = "wachin.id@gmail.com"},
 ]
 dependencies = [
-  "ksnip-pyqt6>=0.2.2,<0.3",
+  "ksnip-pyqt6>=0.5.0,<0.6",
 ]
 
 [project.optional-dependencies]
@@ -22,7 +22,7 @@ test = [
 ]
 
 [project.entry-points."ksnip_py.ocr"]
-paddle = "ksnip_py_ocr.plugin:PaddleOcrPlugin"
+ocr = "ksnip_py_ocr.plugin:OcrPlugin"
 
 [tool.setuptools.packages.find]
 include = ["ksnip_py_ocr*"]
@@ -30,6 +30,7 @@ include = ["ksnip_py_ocr*"]
 [tool.setuptools.package-data]
 ksnip_py_ocr = [
   "runner.py",
+  "rapidocr_runner.py",
   "translations/*.qm",
   "translations/*.ts",
 ]

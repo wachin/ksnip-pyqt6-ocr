@@ -24,27 +24,25 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .rapidocr_manager import RapidOcrError, RapidOcrManager
 from .venv_manager import VenvError, VenvManager
 
 
 class InstallWorker(QThread):
-    """Run the potentially slow venv/pip installation off the UI thread."""
+    """Run the potentially slow installation task off the UI thread."""
 
     progress = pyqtSignal(int)
     status = pyqtSignal(str)
     completed = pyqtSignal(bool, str)
 
-    def __init__(self, manager: VenvManager, parent=None) -> None:
+    def __init__(self, task, parent=None) -> None:
         super().__init__(parent)
-        self._manager = manager
+        self._task = task
 
     def run(self) -> None:
         try:
-            self._manager.install(
-                progress=self.progress.emit,
-                status=self.status.emit,
-            )
-        except (VenvError, OSError, RuntimeError) as exc:
+            self._task(self.progress.emit, self.status.emit)
+        except (VenvError, RapidOcrError, OSError, RuntimeError) as exc:
             self.completed.emit(False, str(exc))
             return
         except Exception as exc:  # noqa: BLE001
@@ -143,11 +141,20 @@ def _format_size(value: int | None) -> str:
 
 
 class ModelManagerDialog(QDialog):
-    """Install, inspect, and remove the private PaddleOCR environment."""
+    """Install, inspect, and remove the managed OCR engines."""
 
-    def __init__(self, manager: VenvManager, parent=None) -> None:
+    def __init__(
+        self,
+        manager: VenvManager,
+        rapidocr_manager: RapidOcrManager | None = None,
+        parent=None,
+        configure=None,
+    ) -> None:
         super().__init__(parent)
         self._manager = manager
+        self._rapidocr_manager = rapidocr_manager or RapidOcrManager()
+        self._configure = configure
+        self._running_task = ""
         self._worker: InstallWorker | None = None
         self._size_worker: SizeWorker | None = None
         self._size_labels: dict[str, QLabel] = {}
@@ -155,7 +162,7 @@ class ModelManagerDialog(QDialog):
         self._translator: QTranslator | None = None
         self._install_translator()
 
-        self.setWindowTitle(self.tr("Model Manager - PaddleOCR"))
+        self.setWindowTitle(self.tr("Model Manager - OCR"))
         self.setWindowFlags(
             self.windowFlags()
             | Qt.WindowType.WindowMinimizeButtonHint
@@ -169,21 +176,74 @@ class ModelManagerDialog(QDialog):
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(10)
 
-        title = QLabel(self.tr("Optional PaddleOCR environment"), self)
+        title = QLabel(self.tr("Optional OCR engines"), self)
         title.setStyleSheet("font-size: 16px; font-weight: bold;")
         layout.addWidget(title)
 
         description = QLabel(
             self.tr(
-                "PaddleOCR runs in a private environment under your user data "
-                "directory. It is independent from the Debian system Python. "
-                "The first installation downloads PaddlePaddle, PaddleOCR, and "
-                "their dependencies, so it needs network access and disk space."
+                "Both engines below are optional. They are installed under your "
+                "user data directory, only from this window: ksnip-pyqt6 never "
+                "changes the Debian system Python and never runs pip by itself. "
+                "Packages and models are downloaded only after your explicit "
+                "action, so nothing is fetched when the package is installed."
             ),
             self,
         )
         description.setWordWrap(True)
         layout.addWidget(description)
+
+        rapid = QGroupBox(self.tr("RapidOCR (fast, recommended)"), self)
+        rapid_layout = QVBoxLayout(rapid)
+        rapid_path_row = QHBoxLayout()
+        self.rapidocr_path_label = QLabel(
+            str(self._rapidocr_manager.deps_dir), rapid
+        )
+        self.rapidocr_path_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.rapidocr_path_label.setWordWrap(True)
+        rapid_path_row.addWidget(self.rapidocr_path_label, 1)
+        self.rapidocr_size_label = QLabel(self.tr("Calculating..."), rapid)
+        rapid_path_row.addWidget(self.rapidocr_size_label)
+        rapid_open = QPushButton(self.tr("Open"), rapid)
+        rapid_open.clicked.connect(
+            lambda: self._open_path(self._rapidocr_manager.deps_dir)
+        )
+        rapid_path_row.addWidget(rapid_open)
+        rapid_layout.addLayout(rapid_path_row)
+        rapid_help = QLabel(
+            self.tr(
+                "RapidOCR and ONNX Runtime are installed into this folder with "
+                "pip install --target: no virtual environment is created and the "
+                "system Python is not modified. The table and large models are "
+                "downloaded to the OCR models folder below."
+            ),
+            rapid,
+        )
+        rapid_help.setWordWrap(True)
+        rapid_layout.addWidget(rapid_help)
+        self.rapidocr_status_label = QLabel(self.tr("Not installed."), rapid)
+        self.rapidocr_status_label.setWordWrap(True)
+        rapid_layout.addWidget(self.rapidocr_status_label)
+        rapid_buttons = QHBoxLayout()
+        self.rapidocr_install_button = QPushButton(self.tr("Install RapidOCR"), rapid)
+        self.rapidocr_install_button.clicked.connect(self._install_rapidocr)
+        rapid_buttons.addWidget(self.rapidocr_install_button)
+        self.rapidocr_models_button = QPushButton(
+            self.tr("Download OCR models"), rapid
+        )
+        self.rapidocr_models_button.clicked.connect(self._download_models)
+        rapid_buttons.addWidget(self.rapidocr_models_button)
+        self.rapidocr_use_button = QPushButton(self.tr("Use RapidOCR"), rapid)
+        self.rapidocr_use_button.clicked.connect(self._use_rapidocr)
+        rapid_buttons.addWidget(self.rapidocr_use_button)
+        self.rapidocr_remove_button = QPushButton(self.tr("Remove RapidOCR"), rapid)
+        self.rapidocr_remove_button.clicked.connect(self._remove_rapidocr)
+        rapid_buttons.addWidget(self.rapidocr_remove_button)
+        rapid_buttons.addStretch()
+        rapid_layout.addLayout(rapid_buttons)
+        layout.addWidget(rapid)
 
         environment = QGroupBox(self.tr("Managed environment"), self)
         environment_layout = QVBoxLayout(environment)
@@ -324,6 +384,17 @@ class ModelManagerDialog(QDialog):
         cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
         return [
             StorageLocation(
+                key="rapidocr-models",
+                title=self.tr("RapidOCR models"),
+                path=self._rapidocr_manager.models_dir,
+                description=self.tr(
+                    "Pinned PP-OCRv6 detectors and recognisers and the SLANet+ "
+                    "table model. They are downloaded from modelscope.cn with "
+                    "SHA-256 verification when you press 'Download OCR models'; "
+                    "deleting them only forces a later download."
+                ),
+            ),
+            StorageLocation(
                 key="models",
                 title=self.tr("PaddleX model cache"),
                 path=Path.home() / ".paddlex" / "official_models",
@@ -424,7 +495,30 @@ class ModelManagerDialog(QDialog):
             )
         self.remove_button.setEnabled(ready and self._worker is None)
         self.install_button.setEnabled(self._worker is None)
+        rapid_ready = self._rapidocr_manager.is_ready()
+        if rapid_ready:
+            missing = self._rapidocr_manager.missing_models()
+            if missing:
+                status = self.tr(
+                    "RapidOCR is ready. %1 model files are still missing: press "
+                    "'Download OCR models' before using tables or the large model."
+                ).replace("%1", str(len(missing)))
+            else:
+                status = self.tr(
+                    "RapidOCR is ready and every model is downloaded and verified."
+                )
+        else:
+            status = self.tr(
+                "RapidOCR is not installed. Use 'Install RapidOCR' to download "
+                "its packages into the folder above."
+            )
+        self.rapidocr_status_label.setText(status)
+        self.rapidocr_install_button.setEnabled(self._worker is None)
+        self.rapidocr_models_button.setEnabled(self._worker is None)
+        self.rapidocr_use_button.setEnabled(rapid_ready and self._worker is None)
+        self.rapidocr_remove_button.setEnabled(rapid_ready and self._worker is None)
         self.environment_size_label.setText(self.tr("Calculating..."))
+        self.rapidocr_size_label.setText(self.tr("Calculating..."))
         for label in self._size_labels.values():
             label.setText(self.tr("Calculating..."))
 
@@ -440,6 +534,7 @@ class ModelManagerDialog(QDialog):
                 self._size_worker = None
         self._size_worker = None
         self.environment_size_label.setText(self.tr("Calculating..."))
+        self.rapidocr_size_label.setText(self.tr("Calculating..."))
         for label in self._size_labels.values():
             label.setText(self.tr("Calculating..."))
         locations = [
@@ -447,6 +542,12 @@ class ModelManagerDialog(QDialog):
                 key="environment",
                 title=self.tr("Managed environment"),
                 path=self._manager.venv_dir,
+                description="",
+            ),
+            StorageLocation(
+                key="rapidocr-deps",
+                title=self.tr("RapidOCR packages"),
+                path=self._rapidocr_manager.deps_dir,
                 description="",
             ),
             *self._locations,
@@ -467,6 +568,11 @@ class ModelManagerDialog(QDialog):
         self._set_size_text(
             self.environment_size_label,
             sizes.get("environment"),
+            optional=False,
+        )
+        self._set_size_text(
+            self.rapidocr_size_label,
+            sizes.get("rapidocr-deps"),
             optional=False,
         )
         for key, label in self._size_labels.items():
@@ -510,15 +616,48 @@ class ModelManagerDialog(QDialog):
             )
 
     def _install(self) -> None:
+        self._start_worker(
+            "paddle-install",
+            lambda progress, status: self._manager.install(
+                progress=progress, status=status
+            ),
+        )
+
+    def _install_rapidocr(self) -> None:
+        self._start_worker(
+            "rapidocr-install",
+            lambda progress, status: self._rapidocr_manager.install(
+                progress=progress, status=status
+            ),
+        )
+
+    def _download_models(self) -> None:
         if self._worker is not None:
             return
+        if not self._rapidocr_manager.is_ready():
+            QMessageBox.information(
+                self,
+                self.tr("Download OCR models"),
+                self.tr("Install RapidOCR first; the models are only useful with it."),
+            )
+            return
+        self._start_worker(
+            "rapidocr-models",
+            lambda progress, status: self._rapidocr_manager.download_models(
+                progress=progress, status=status
+            ),
+        )
+
+    def _start_worker(self, task: str, function) -> None:
+        if self._worker is not None:
+            return
+        self._running_task = task
         self.progress.setVisible(True)
         self.progress.setValue(0)
-        self.install_button.setEnabled(False)
-        self.remove_button.setEnabled(False)
+        self._set_buttons_enabled(False)
         self.status_label.setText(self.tr("Preparing installation..."))
 
-        self._worker = InstallWorker(self._manager, self)
+        self._worker = InstallWorker(function, self)
         self._worker.progress.connect(self.progress.setValue)
         self._worker.status.connect(self.status_label.setText)
         self._worker.completed.connect(self._on_completed)
@@ -526,24 +665,97 @@ class ModelManagerDialog(QDialog):
         self._worker.finished.connect(self._clear_worker)
         self._worker.start()
 
+    def _set_buttons_enabled(self, enabled: bool) -> None:
+        self.install_button.setEnabled(enabled)
+        self.remove_button.setEnabled(enabled and self._manager.is_ready())
+        self.rapidocr_install_button.setEnabled(enabled)
+        self.rapidocr_models_button.setEnabled(enabled)
+        self.rapidocr_use_button.setEnabled(
+            enabled and self._rapidocr_manager.is_ready()
+        )
+        self.rapidocr_remove_button.setEnabled(
+            enabled and self._rapidocr_manager.is_ready()
+        )
+
+    def _use_rapidocr(self) -> None:
+        if self._worker is not None or not self._rapidocr_manager.is_ready():
+            return
+        try:
+            if self._configure is None:
+                raise RuntimeError("The OCR plugin is not available.")
+            self._configure("rapidocr")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, self.tr("Use RapidOCR"), str(exc))
+            return
+        self.status_label.setText(
+            self.tr("The Script backend now uses RapidOCR.")
+        )
+        self._refresh()
+
+    def _remove_rapidocr(self) -> None:
+        if self._worker is not None or not self._rapidocr_manager.is_ready():
+            return
+        answer = QMessageBox.question(
+            self,
+            self.tr("Remove RapidOCR"),
+            self.tr(
+                "Remove the RapidOCR packages?\n\n"
+                "The downloaded OCR models are not deleted."
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._rapidocr_manager.remove()
+        except OSError as exc:
+            QMessageBox.critical(self, self.tr("Remove RapidOCR"), str(exc))
+            return
+        self._refresh()
+        self._refresh_sizes()
+
     def _clear_worker(self) -> None:
         self._worker = None
         self._refresh()
 
     def _on_completed(self, success: bool, error: str) -> None:
+        task = self._running_task
+        self._running_task = ""
         self.progress.setVisible(False)
         if success:
-            self.status_label.setText(
-                self.tr("Installation complete. The Script backend has been configured.")
-            )
-            QMessageBox.information(
-                self,
-                self.tr("OCR environment ready"),
-                self.tr(
-                    "PaddleOCR was installed in the private environment.\n\n"
-                    "The OCR Script backend now points to its launcher."
-                ),
-            )
+            if task == "rapidocr-install":
+                self.status_label.setText(
+                    self.tr("RapidOCR is installed. Press 'Use RapidOCR' to select it.")
+                )
+                QMessageBox.information(
+                    self,
+                    self.tr("RapidOCR ready"),
+                    self.tr(
+                        "RapidOCR was installed into the user folder with pip --target.\n\n"
+                        "Press 'Use RapidOCR' to point the OCR Script backend at it, "
+                        "then download the models you need."
+                    ),
+                )
+            elif task == "rapidocr-models":
+                self.status_label.setText(self.tr("RapidOCR models ready."))
+                QMessageBox.information(
+                    self,
+                    self.tr("RapidOCR models ready"),
+                    self.tr("Every RapidOCR model was downloaded and verified."),
+                )
+            else:
+                self.status_label.setText(
+                    self.tr("Installation complete. The Script backend has been configured.")
+                )
+                QMessageBox.information(
+                    self,
+                    self.tr("OCR environment ready"),
+                    self.tr(
+                        "PaddleOCR was installed in the private environment.\n\n"
+                        "The OCR Script backend now points to its launcher."
+                    ),
+                )
         else:
             self.status_label.setText(self.tr("Installation failed."))
             QMessageBox.critical(

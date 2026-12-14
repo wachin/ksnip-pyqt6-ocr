@@ -20,19 +20,22 @@ Package: ksnip-pyqt6-ocr
 Architecture: all
 Depends: ${python3:Depends},
          ${misc:Depends},
-         ksnip-pyqt6 (>= 0.2.2),
+         ksnip-pyqt6 (>= 0.5.0),
          python3-pyqt6,
          python3-pip,
          python3-venv
-Description: optional managed PaddleOCR plugin for ksnip-pyqt6
- This plugin adds an optional Model Manager to ksnip-pyqt6. It creates a
- private Python virtual environment under the user's data directory, installs
- PaddlePaddle and PaddleOCR there, and configures the core Script OCR backend
- to use the managed launcher.
+Description: optional managed OCR engines for ksnip-pyqt6
+ This plugin adds an optional Model Manager to ksnip-pyqt6 with two
+ engines. RapidOCR is installed with "pip install --target" into a user folder
+ (no virtual environment, the Debian system Python is not modified); PaddleOCR
+ runs in a private Python virtual environment under the user's data directory.
+ Both are downloaded only after an explicit user action and are wired into the
+ core Script OCR backend through a launcher.
  .
- The plugin displays the environment, model cache, pip cache, and installed
- package directories, together with their sizes and buttons that open them in
- the system file manager.
+ The plugin displays the engine and model folders, the pip cache, and the
+ installed package directories, together with their sizes and buttons that open
+ them in the system file manager. The OCR models are downloaded from the Model
+ Manager on demand, never from the package build or its installation.
  .
  This package is intended for upstream/GitHub installations. It downloads
  Python packages at runtime and is not part of the Debian main archive.

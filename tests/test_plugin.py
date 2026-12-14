@@ -1,9 +1,11 @@
 from pathlib import Path
+import os
 import tempfile
 import unittest
 
-from ksnip_py_ocr.plugin import PaddleOcrPlugin
+from ksnip_py_ocr.plugin import OcrPlugin, PaddleOcrPlugin
 from ksnip_py_ocr.manager import _format_size
+from ksnip_py_ocr.rapidocr_manager import RapidOcrManager
 from ksnip_py_ocr.venv_manager import VenvManager
 
 
@@ -19,40 +21,84 @@ class _Settings:
         self.synced = True
 
 
+def _make_paddle_environment(root: Path) -> VenvManager:
+    manager = VenvManager(root / "ocr-venv")
+    manager.python.parent.mkdir(parents=True)
+    manager.python.touch()
+    runner_source = Path(__file__).parents[1] / "ksnip_py_ocr" / "runner.py"
+    manager.runner.write_text(
+        runner_source.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    manager.launcher.touch()
+    return manager
+
+
+def _make_rapidocr_environment(root: Path) -> RapidOcrManager:
+    manager = RapidOcrManager(root)
+    (manager.deps_dir / "rapidocr").mkdir(parents=True)
+    (manager.deps_dir / "onnxruntime").mkdir(parents=True)
+    manager.runner.parent.mkdir(parents=True, exist_ok=True)
+    manager.runner.touch()
+    manager.launcher.touch()
+    return manager
+
+
 class PluginApiTest(unittest.TestCase):
     def test_api_identity(self) -> None:
-        plugin = PaddleOcrPlugin()
+        plugin = OcrPlugin()
         self.assertEqual(plugin.api_version, 1)
-        self.assertEqual(plugin.plugin_id, "paddleocr")
-        self.assertEqual(plugin.plugin_name, "PaddleOCR")
+        self.assertEqual(plugin.plugin_id, "ocr")
+        self.assertEqual(plugin.plugin_name, "OCR")
+        # The 0.1.x class name keeps working.
+        self.assertIs(PaddleOcrPlugin, OcrPlugin)
 
     def test_missing_environment_is_not_available(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            plugin = PaddleOcrPlugin(Path(directory) / "ocr-venv")
+            root = Path(directory)
+            plugin = OcrPlugin(root / "ocr-venv", root / "rapid")
             self.assertFalse(plugin.is_available())
             self.assertIn("not been installed", plugin.status_text())
 
     def test_configure_script_sets_text_and_structure_launchers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            venv = Path(directory) / "ocr-venv"
-            bin_dir = venv / "bin"
-            bin_dir.mkdir(parents=True)
-            (bin_dir / "python").touch()
-            runner_source = Path(__file__).parents[1] / "ksnip_py_ocr" / "runner.py"
-            (venv / "ksnip_ocr_runner.py").write_text(
-                runner_source.read_text(encoding="utf-8"), encoding="utf-8"
-            )
-            (bin_dir / "ksnip-ocr").touch()
-            plugin = PaddleOcrPlugin(venv)
+            root = Path(directory)
+            paddle = _make_paddle_environment(root)
+            plugin = OcrPlugin(paddle.venv_dir, root / "rapid")
             settings = _Settings()
             self.assertTrue(plugin.configure_script(settings))
             self.assertEqual(settings.values["ocr/backend"], "script")
-            self.assertEqual(settings.values["ocr/script_path"], str(bin_dir / "ksnip-ocr"))
+            self.assertEqual(
+                settings.values["ocr/script_path"], str(paddle.launcher)
+            )
             self.assertEqual(
                 settings.values["ocr/structure_script_path"],
-                str(bin_dir / "ksnip-ocr"),
+                str(paddle.launcher),
             )
-            self.assertTrue(bin_dir.joinpath("ksnip-ocr").exists())
+            self.assertTrue(settings.synced)
+            self.assertTrue(paddle.launcher.exists())
+
+    def test_configure_script_prefers_rapidocr(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _make_paddle_environment(root)
+            rapid = _make_rapidocr_environment(root / "rapid")
+            plugin = OcrPlugin(root / "ocr-venv", root / "rapid")
+            settings = _Settings()
+            self.assertTrue(plugin.configure_script(settings))
+            self.assertEqual(settings.values["ocr/backend"], "script")
+            self.assertEqual(settings.values["ocr/script_path"], str(rapid.launcher))
+            self.assertEqual(
+                settings.values["ocr/structure_script_path"], str(rapid.launcher)
+            )
+
+    def test_configure_rapidocr_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rapid = _make_rapidocr_environment(root / "rapid")
+            plugin = OcrPlugin(root / "ocr-venv", root / "rapid")
+            settings = _Settings()
+            self.assertTrue(plugin.configure_rapidocr(settings))
+            self.assertEqual(settings.values["ocr/script_path"], str(rapid.launcher))
 
     def test_size_formatting(self) -> None:
         self.assertEqual(_format_size(None), "Not present")
@@ -65,6 +111,14 @@ class PluginApiTest(unittest.TestCase):
             manager = VenvManager(Path(directory) / "ocr-venv")
             self.assertEqual(manager.venv_dir, Path(directory) / "ocr-venv")
             self.assertFalse(manager.is_ready())
+
+    def test_rapidocr_manager_uses_the_requested_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = RapidOcrManager(Path(directory) / "rapid")
+            self.assertEqual(manager.base_dir, Path(directory) / "rapid")
+            self.assertFalse(manager.is_ready())
+            self.assertEqual(manager.deps_dir.name, "ocr-deps")
+            self.assertEqual(manager.models_dir.name, "ocr-models")
 
 
 if __name__ == "__main__":

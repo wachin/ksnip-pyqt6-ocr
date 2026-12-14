@@ -1,8 +1,12 @@
 ksnip-pyqt6-ocr for Debian
 
 This package is an upstream/GitHub add-on for ksnip-pyqt6. It installs an
-optional Model Manager that creates a private virtual environment and installs
-PaddlePaddle/PaddleOCR from PyPI at runtime, after an explicit user action.
+optional Model Manager with two engines: RapidOCR, installed with
+"pip install --target" into a user folder (no virtual environment, the Debian
+system Python is not modified), and PaddleOCR, installed into a private virtual
+environment. Both are downloaded from PyPI at runtime, only after an explicit
+user action, and the OCR models are downloaded later from the same Model
+Manager.
 
 It is not part of the Debian main archive. A package that downloads and
 installs executable Python code at runtime does not meet the main-area
